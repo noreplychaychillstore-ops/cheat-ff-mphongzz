@@ -488,8 +488,6 @@ struct HomeView: View {
                     statusRow(icon: "apple.logo", title: "iOS", value: AppInfo.osVersion)
                     statusRow(icon: "iphone", title: "Device", value: AppInfo.displayMachineName)
                     statusRow(icon: "checkmark.seal.fill", title: "Support", value: appState.isSupported ? "SUPPORTED" : "UNSUPPORTED", color: appState.isSupported ? .green : .red)
-                    statusRow(icon: "key.fill", title: "License Key", value: licenseManager.isLicensed ? "ĐANG HOẠT ĐỘNG" : licenseManager.licenseStatus, color: licenseManager.isLicensed ? .green : .red)
-                    statusRow(icon: "calendar", title: "Hạn sử dụng", value: licenseExpiryText, color: licenseManager.expiresAt.map { $0 > Date() ? .white : .red } ?? .green)
                 }
                 .padding(remoteCardPadding(remoteTheme.config))
                 .background(remoteCardFill(remoteTheme.config), in: remoteCardShape(remoteTheme.config))
@@ -553,16 +551,6 @@ struct HomeView: View {
         default:
             EmptyView()
         }
-    }
-
-    private var licenseExpiryText: String {
-        guard licenseManager.isLicensed else { return "Chưa xác thực" }
-        guard let expiry = licenseManager.expiresAt else { return "Vĩnh viễn" }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "vi_VN")
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter.string(from: expiry)
     }
 
     private func statusRow(icon: String, title: String, value: String, color: Color = .white) -> some View {
