@@ -82,6 +82,7 @@ enum PatchProjectLibrary {
 
     static func load(fileManager: FileManager = .default) -> [PatchLibraryItem] {
         guard let root = try? packageRootURL(fileManager: fileManager) else { return [] }
+        seedBundledPackages(into: root, fileManager: fileManager)
         guard let urls = try? fileManager.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
@@ -166,6 +167,12 @@ enum PatchProjectLibrary {
             options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
         )) ?? []
         var localByID: [UUID: URL] = [:]
+        var bundledIDCounts: [UUID: Int] = [:]
+        for data in catalog.values {
+            if let summary = try? PatchPackageCodec.inspect(data) {
+                bundledIDCounts[summary.packageID, default: 0] += 1
+            }
+        }
         for url in localURLs where ["3105", "3106"].contains(url.pathExtension.lowercased()) {
             guard let data = try? readPackage(at: url),
                   let summary = try? PatchPackageCodec.inspect(data) else { continue }
@@ -196,7 +203,9 @@ enum PatchProjectLibrary {
                     existingURL = mapped
                 }
             }
-            if existingURL == nil, let sameIDURL = localByID[bundledSummary.packageID] {
+            if existingURL == nil,
+               bundledIDCounts[bundledSummary.packageID] == 1,
+               let sameIDURL = localByID[bundledSummary.packageID] {
                 existingURL = sameIDURL
             }
             if existingURL == nil, fileManager.fileExists(atPath: canonicalURL.path) {

@@ -22,6 +22,10 @@ function fromB64(value) {
 }
 function validDeviceId(v) { return typeof v === "string" && /^[A-Za-z0-9._:-]{12,128}$/.test(v); }
 function validLicenseKey(v) { return typeof v === "string" && v.length >= 12 && v.length <= 160; }
+function validBuildHash(v) { return typeof v === "string" && /^[a-f0-9]{64}$/.test(v); }
+function approvedBuild(b, env) {
+  return validBuildHash(env.OFFICIAL_BUILD_HASH) && b.buildHash === env.OFFICIAL_BUILD_HASH;
+}
 function cors(req, env) {
   const origin = req.headers.get("Origin") || "";
   const requestOrigin = new URL(req.url).origin;
@@ -73,6 +77,8 @@ if(token)login();
 async function issueChallenge(req, env) {
   const b = await body(req);
   if (!b || !validDeviceId(b.deviceId) || !["register", "verify"].includes(b.action)) return json({ ok: false, error: "invalid_request" }, 400);
+  if (!validBuildHash(env.OFFICIAL_BUILD_HASH)) return json({ ok: false, error: "build_not_configured" }, 503);
+  if (!approvedBuild(b, env)) return json({ ok: false, error: "official_ipa_required" }, 403);
   const t = now();
   const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM license_challenges WHERE device_id=? AND created_at>? ").bind(b.deviceId, t - 60).first();
   if ((recent?.n || 0) >= 12) return json({ ok: false, error: "rate_limited" }, 429);
@@ -84,7 +90,7 @@ async function issueChallenge(req, env) {
 }
 
 async function consumeAndVerifyChallenge(env, b, action, publicKeyB64) {
-  if (typeof b.challenge !== "string" || typeof b.signature !== "string") return false;
+  if (typeof b.challenge !== "string" || typeof b.signature !== "string" || !approvedBuild(b, env)) return false;
   let keyBytes, signature;
   try { keyBytes = fromB64(publicKeyB64); signature = fromB64(b.signature); } catch { return false; }
   if (keyBytes.length !== 65 || signature.length !== 64) return false;
@@ -92,7 +98,7 @@ async function consumeAndVerifyChallenge(env, b, action, publicKeyB64) {
   const row = await env.DB.prepare("SELECT * FROM license_challenges WHERE challenge_hash=? AND device_id=? AND action=?")
     .bind(challengeHash, b.deviceId, action).first();
   if (!row || row.consumed_at !== null || row.expires_at < now()) return false;
-  const message = `${b.challenge}\n${action}\n${b.deviceId}\n${b.licenseKey}`;
+  const message = `${b.challenge}\n${action}\n${b.deviceId}\n${b.licenseKey}\n${b.buildHash}`;
   let verified = false;
   try {
     const key = await crypto.subtle.importKey("raw", keyBytes, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);

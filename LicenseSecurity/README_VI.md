@@ -10,7 +10,9 @@
 ## Cấu hình Worker
 - D1 binding: tên `DB`, trỏ đúng database `ipa-device-db`.
 - Secret: `ADMIN_TOKEN` phải tồn tại.
-- Deploy `worker_secure.js` sau khi xác nhận hai cấu hình trên.
+- Biến `OFFICIAL_BUILD_HASH`: SHA-256 (64 ký tự hex thường) của UUID trong `IPAOfficialBuildID`, sau khi chuẩn hóa UUID thành chữ thường. Worker từ chối cấp challenge nếu thiếu hoặc sai giá trị này. Ví dụ tạo hash bằng Python: `python -c "import hashlib; print(hashlib.sha256('UUID-CUA-BUILD'.lower().encode()).hexdigest())"` (thay `UUID-CUA-BUILD` bằng UUID thực tế, không gồm tiền tố `TIENDAT-OFFICIAL-BUILD-ID:`).
+- App và Worker cùng ký/kiểm thông điệp `challenge\nregister|verify\ndeviceId\nlicenseKey\nbuildHash`; cập nhật Worker này trước khi thử kích hoạt key từ app.
+- Deploy `worker_secure.js` sau khi xác nhận D1 binding, `ADMIN_TOKEN` và `OFFICIAL_BUILD_HASH`.
 - Health: `/health`; Admin: `/admin`.
 
 ## Database

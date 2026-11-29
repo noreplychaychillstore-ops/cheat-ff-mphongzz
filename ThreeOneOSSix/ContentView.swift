@@ -785,24 +785,19 @@ struct FeaturesView: View {
 
     private func patchList() -> some View {
         VStack(spacing: 10) {
-            if patchStore.isLoadingPatchList && patchStore.adminPatches.isEmpty {
-                ProgressView("Đang tải danh sách Patch…")
-                    .tint(Color(remoteHex: remoteTheme.config.accent))
-                    .foregroundStyle(remotePrimaryText(remoteTheme.config))
-                    .padding(.vertical, 24)
-            } else if patchStore.adminPatches.isEmpty {
+            if patchStore.adminPatches.isEmpty {
                 VStack(spacing: 12) {
                     if patchStore.loadIssues.isEmpty {
-                        Text("Máy chủ chưa trả về Patch đang bật cho bản IPA này")
+                        Text("Không tìm thấy gói Patch trong bản cài này")
                     } else {
-                        Text("Không tải được danh sách Patch")
+                        Text("Không đọc được gói Patch")
                             .fontWeight(.semibold)
                         ForEach(patchStore.loadIssues, id: \.self) { issue in
                             Text(issue)
                                 .font(.caption)
                         }
                     }
-                    Button("Thử tải lại") {
+                    Button("Tải lại") {
                         Task { await patchStore.refreshRemotePatches() }
                     }
                     .buttonStyle(.bordered)

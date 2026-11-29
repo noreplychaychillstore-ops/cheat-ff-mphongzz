@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and verify PatchCatalog.dat from the current Patches/ directory.
+"""Build and verify PatchCatalog.dat from root and Patches/ packages.
 
 Replace a patch by deleting the old file and placing the new .3105/.3106 file
 under the exact same filename. Every Codemagic workflow runs this script before
@@ -34,7 +34,8 @@ def catalog_name(name: str) -> str:
 
 packages = {}
 metadata = {}
-for path in sorted(SOURCE.iterdir(), key=lambda item: item.name.casefold()):
+sources = list(ROOT.iterdir()) + list(SOURCE.iterdir())
+for path in sorted(sources, key=lambda item: (item.name.casefold(), str(item.parent))):
     if path.is_symlink() or not path.is_file():
         continue
     if path.suffix.lower() not in {".3105", ".3106"}:

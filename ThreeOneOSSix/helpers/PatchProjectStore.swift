@@ -133,22 +133,26 @@ final class PatchProjectStore: ObservableObject {
     }
 
     PatchProjectLibrary.bootstrap()
-    self.items = PatchProjectLibrary.load().filter { self.isWorkerManagedPackage($0) }
-
-    // Fetch only lightweight metadata at launch. Patch binaries are downloaded
-    // on demand after the user selects a patch.
-    Task { @MainActor [weak self] in
-        await self?.refreshRemotePatches()
-    }
+    self.reload()
 }
 
     func refreshRemotePatches() async {
-        guard !isLoadingPatchList else { return }
-        isLoadingPatchList = true
-        defer { isLoadingPatchList = false }
-        await downloadPatchesFromGithub()
-        updateLoadIssues()
-        // Remote patch payloads are fetched only after explicit user selection.
+        reload()
+    }
+
+    private func bundledPatchIDs() -> Set<UUID> {
+        guard let url = Bundle.main.url(forResource: "PatchCatalog", withExtension: "dat"),
+              let data = try? Data(contentsOf: url),
+              let catalog = (try? PropertyListSerialization.propertyList(
+                  from: data, options: [], format: nil
+              )) as? [String: Data] else { return [] }
+        return Set(catalog.values.compactMap {
+            try? PatchPackageCodec.inspect($0).packageID
+        })
+    }
+
+    private func categoryForBundledPatch(_ name: String) -> String {
+        name.localizedCaseInsensitiveContains("Feature") ? "mod" : "aim"
     }
 
     private func isWorkerManagedPackage(_ item: PatchLibraryItem) -> Bool {
@@ -187,12 +191,12 @@ final class PatchProjectStore: ObservableObject {
     /// Resolve the local package using the same stable name+target key as apply/restore.
     /// Admin UUIDs can change independently and are not the local package identity.
     func localItem(for patch: AdminPatch) -> PatchLibraryItem? {
-        cachedItem(for: patch)
+        items.first(where: { $0.id == patch.id })
     }
 
     /// The receipt is authoritative if the app's persisted toggle state is stale.
     func isPatchActive(_ patch: AdminPatch) -> Bool {
-        guard let item = cachedItem(for: patch) else { return false }
+        guard let item = localItem(for: patch) else { return false }
         // A prepared journal can exist after an interrupted transaction. It is
         // recoverable, but must not make the UI claim that the Patch is on.
         return DevicePatchService.latestAppliedReceipt(projectID: item.id) != nil
@@ -395,115 +399,15 @@ final class PatchProjectStore: ObservableObject {
         }
     }
 
-    /// Download the selected patch only, verify its SHA-256, then apply it.
+    /// Apply a package shipped in PatchCatalog.dat.
     func applyAdminPatch(_ patch: AdminPatch) {
         guard !isBusy else { return }
-
-        guard let metadata = workerPatchesByID[patch.id] else {
-            alert = PatchStoreAlert(
-                titleKey: "common.failed",
-                messageKey: "patch.apply_failed"
-            )
+        guard let item = localItem(for: patch) else {
+            present(.invalidProject)
             return
         }
-
-        if let cachedItem = cachedItem(for: patch),
-           let cachedData = try? PatchProjectLibrary.readPackage(at: cachedItem.packageURL) {
-            let cachedHash = SHA256.hash(data: cachedData)
-                .map { String(format: "%02x", $0) }.joined()
-            if cachedHash.caseInsensitiveCompare(metadata.sha256) == .orderedSame,
-               (try? PatchPackageCodec.inspect(cachedData)) != nil {
-                applyPatch(cachedItem)
-                return
-            }
-            if hasActiveReceipt(cachedItem) {
-                alert = PatchStoreAlert(titleKey: "common.failed", messageKey: "patch.apply_failed")
-                log("patch: cannot replace same-name package while its old version is active: \(patch.name)")
-                return
-            }
-        }
-
-        // If this exact patch is currently being prefetched, let that download
-        // finish instead of starting a second copy of the same transfer.
-        if prefetchingPatchID == patch.id, let runningPrefetch = prefetchTask {
-            prioritizedPrefetchPatchID = patch.id
-            isBusy = true
-            Task { @MainActor [weak self] in
-                await runningPrefetch.value
-                guard let self else { return }
-                self.isBusy = false
-                self.prioritizedPrefetchPatchID = nil
-                self.reload()
-                if let ready = self.cachedItem(for: patch) {
-                    self.applyPatch(ready)
-                } else {
-                    self.isBusy = true
-                    self.downloadAndApplyAdminPatch(patch, metadata: metadata)
-                }
-            }
-            return
-        }
-
-        // Prioritize the tapped patch over the remaining background queue.
-        prefetchTask?.cancel()
-        prefetchTask = nil
-        isBusy = true
-        downloadAndApplyAdminPatch(patch, metadata: metadata)
+        applyPatch(item)
     }
-
-    private func downloadAndApplyAdminPatch(_ patch: AdminPatch, metadata: WorkerPatch) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let rootURL = try PatchProjectLibrary.packageRootURL()
-                let destination = rootURL.appendingPathComponent(
-                    self.remoteCacheFilename(name: patch.name, target: patch.target)
-                )
-
-                let packageData = try await self.licenseManager.downloadPatchData(
-                    patchID: metadata.id
-                )
-                let actualHash = SHA256.hash(data: packageData)
-                    .map { String(format: "%02x", $0) }.joined()
-
-                guard actualHash.caseInsensitiveCompare(metadata.sha256) == .orderedSame else {
-                    throw NSError(
-                        domain: "WorkerPatchDownload",
-                        code: 1,
-                        userInfo: [NSLocalizedDescriptionKey: "SHA-256 không khớp"]
-                    )
-                }
-
-                _ = try PatchPackageCodec.inspect(packageData)
-                let sealedPackage = try PatchKeyStore.sealRemotePackage(packageData)
-                try sealedPackage.write(
-                    to: destination,
-                    options: [.atomic, .completeFileProtection]
-                )
-                log("patch: downloaded selected Admin patch \(patch.name), sha256=\(actualHash)")
-
-                self.reload()
-                guard let downloadedItem = self.cachedItem(for: patch) else {
-                    throw NSError(
-                        domain: "WorkerPatchDownload",
-                        code: 2,
-                        userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy Patch sau khi tải"]
-                    )
-                }
-
-                self.isBusy = false
-                self.applyPatch(downloadedItem)
-            } catch {
-                self.isBusy = false
-                log("patch: selected download failed -- \(patch.name): \(error)")
-                self.alert = PatchStoreAlert(
-                    titleKey: "common.failed",
-                    messageKey: "patch.apply_failed"
-                )
-            }
-        }
-    }
-
     /// Re-check the Admin's live enabled list immediately before every apply.
     /// A cached package is never sufficient authorization to activate a patch.
     private func isWorkerPatchEnabled(_ item: PatchLibraryItem) async throws -> WorkerPatch? {
@@ -551,7 +455,19 @@ final class PatchProjectStore: ObservableObject {
 
     func reload() {
         PatchProjectLibrary.bootstrap()
-        items = PatchProjectLibrary.load().filter { isWorkerManagedPackage($0) }
+        let ids = bundledPatchIDs()
+        items = PatchProjectLibrary.load().filter { ids.contains($0.id) }
+        adminPatches = items.map { item in
+            let name = item.packageURL.deletingPathExtension().lastPathComponent
+            return AdminPatch(
+                id: item.id, name: name,
+                target: item.packageURL.pathExtension,
+                category: categoryForBundledPatch(name)
+            )
+        }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        activePatchIDs = Set(items.compactMap { item in
+            DevicePatchService.latestAppliedReceipt(projectID: item.id) == nil ? nil : item.id
+        })
         updateLoadIssues()
     }
 
@@ -570,6 +486,14 @@ func applyPatch(_ item: PatchLibraryItem) {
         return
     }
 
+    // The Free Fire packages all replace the same asset index. A second
+    // transaction must never take its backup from an already patched file.
+    guard project.allBundleIdentifiers == ["com.garena.ffvn"] else {
+        log("patch: rejected package with unexpected target: \(project.allBundleIdentifiers)")
+        present(.invalidProject)
+        return
+    }
+
     isBusy = true
     let itemID = item.id
 
@@ -577,19 +501,16 @@ func applyPatch(_ item: PatchLibraryItem) {
         guard let self else { return }
 
         do {
-            // Confirm the current Admin list and package hash before requesting
-            // a device signature bound to this exact remote Patch ID.
-            guard let enabledPatch = try await self.isWorkerPatchEnabled(item) else {
-                throw NSError(
-                    domain: "WorkerPatchAuthorization",
-                    code: 403,
-                    userInfo: [NSLocalizedDescriptionKey: "Patch chưa được bật hoặc đã bị tắt trên Admin"]
-                )
+            // Restore the original bytes before switching to another package.
+            // The transaction journal remains authoritative across app restarts.
+            for other in self.items where other.id != itemID {
+                if let receipt = DevicePatchService.latestReceipt(projectID: other.id) {
+                    try await Task.detached(priority: .userInitiated) {
+                        try DevicePatchService.restore(receipt: receipt)
+                    }.value
+                    self.activePatchIDs.remove(other.id)
+                }
             }
-            try await self.licenseManager.authorizePatch(
-                action: "patch_apply",
-                patchID: enabledPatch.id
-            )
             _ = try await DevicePatchService.apply(
                 project: project,
                 licenseManager: self.licenseManager,
