@@ -785,16 +785,32 @@ struct FeaturesView: View {
 
     private func patchList() -> some View {
         VStack(spacing: 10) {
-            if patchStore.isBusy && patchStore.adminPatches.isEmpty {
+            if patchStore.isLoadingPatchList && patchStore.adminPatches.isEmpty {
                 ProgressView("Đang tải danh sách Patch…")
                     .tint(Color(remoteHex: remoteTheme.config.accent))
                     .foregroundStyle(remotePrimaryText(remoteTheme.config))
                     .padding(.vertical, 24)
             } else if patchStore.adminPatches.isEmpty {
-                Text("Chưa có Patch đang bật trên Admin")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(remoteSecondaryText(remoteTheme.config).opacity(0.75))
-                    .padding(.vertical, 24)
+                VStack(spacing: 12) {
+                    if patchStore.loadIssues.isEmpty {
+                        Text("Máy chủ chưa trả về Patch đang bật cho bản IPA này")
+                    } else {
+                        Text("Không tải được danh sách Patch")
+                            .fontWeight(.semibold)
+                        ForEach(patchStore.loadIssues, id: \.self) { issue in
+                            Text(issue)
+                                .font(.caption)
+                        }
+                    }
+                    Button("Thử tải lại") {
+                        Task { await patchStore.refreshRemotePatches() }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .font(.system(size: 13))
+                .foregroundStyle(remoteSecondaryText(remoteTheme.config))
+                .multilineTextAlignment(.center)
+                .padding(.vertical, 24)
             } else {
                 let filteredPatches = patchStore.adminPatches.filter {
                     category(for: $0) == selectedCategory

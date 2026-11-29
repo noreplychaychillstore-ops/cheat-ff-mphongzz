@@ -91,6 +91,7 @@ final class PatchProjectStore: ObservableObject {
     private let licenseManager: LicenseManager
     @Published private(set) var items: [PatchLibraryItem] = []
     @Published private(set) var adminPatches: [AdminPatch] = []
+    @Published private(set) var isLoadingPatchList = false
     @Published private(set) var isBusy = false
     @Published private(set) var loadIssues: [String] = []
     @Published var passwordRequest: PatchPasswordRequest?
@@ -137,12 +138,18 @@ final class PatchProjectStore: ObservableObject {
     // Fetch only lightweight metadata at launch. Patch binaries are downloaded
     // on demand after the user selects a patch.
     Task { @MainActor [weak self] in
-        guard let self else { return }
-        await self.downloadPatchesFromGithub()
-        self.updateLoadIssues()
-        // Remote patch payloads are fetched only after explicit user selection.
+        await self?.refreshRemotePatches()
     }
 }
+
+    func refreshRemotePatches() async {
+        guard !isLoadingPatchList else { return }
+        isLoadingPatchList = true
+        defer { isLoadingPatchList = false }
+        await downloadPatchesFromGithub()
+        updateLoadIssues()
+        // Remote patch payloads are fetched only after explicit user selection.
+    }
 
     private func isWorkerManagedPackage(_ item: PatchLibraryItem) -> Bool {
         item.packageURL.lastPathComponent.hasPrefix("RemoteRelease-")
